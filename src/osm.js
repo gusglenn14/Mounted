@@ -1,4 +1,5 @@
 // Loads outdoor climbing crags and areas from OpenStreetMap via the Overpass API.
+// Used by the dataset build, and live by the site only if the prebuilt dataset is missing.
 // Data © OpenStreetMap contributors, ODbL.
 
 // Public Overpass servers are often busy (queued requests can hang for a
@@ -39,8 +40,12 @@ export function elementToFeature(el) {
     geometry: { type: 'Point', coordinates: [lon, lat] },
     properties: {
       osmId: `${el.type}/${el.id}`,
+      fid: `${el.type}/${el.id}`,
       name: t.name ?? t['name:en'] ?? null,
       kind: t.climbing === 'area' ? 'area' : 'crag',
+      rock: t['climbing:rock'] ?? null,
+      aspect: t['climbing:orientation'] ?? t.direction ?? t.orientation ?? null,
+      src: 'osm',
       tags: JSON.stringify(t),
     },
   };
@@ -56,38 +61,13 @@ export function cellsForBounds(s, w, n, e) {
   return cells;
 }
 
-// Prebuilt dataset (rebuilt daily by .github/workflows/crags.yml). When it's
-// available we never touch Overpass; if it's missing we fall back to live queries.
-const PREBUILT = new URL('../data/crags/', import.meta.url);
-let prebuiltIndex; // undefined = not tried, null = unavailable, else Set of cell keys
-async function loadIndex() {
-  if (prebuiltIndex !== undefined) return prebuiltIndex;
-  try {
-    const res = await fetch(new URL('index.json', PREBUILT));
-    const json = await res.json();
-    prebuiltIndex = new Set(json.cells);
-    prebuiltBuilt = json.built;
-  } catch {
-    prebuiltIndex = null;
-  }
-  return prebuiltIndex;
-}
-export let prebuiltBuilt = null;
-
 async function fetchCell([la, lo]) {
   const key = `${la},${lo}`;
   if (cellCache.has(key)) return cellCache.get(key);
   if (inflight.has(key)) return inflight.get(key);
   const p = (async () => {
-    const index = await loadIndex();
-    let feats;
-    if (index) {
-      const file = `${la}_${lo}`;
-      feats = index.has(file) ? await (await fetch(new URL(`${file}.json`, PREBUILT))).json() : [];
-    } else {
-      const json = await overpass(buildQuery(la, lo, la + CELL_DEG, lo + CELL_DEG));
-      feats = json.elements.map(elementToFeature).filter(Boolean);
-    }
+    const json = await overpass(buildQuery(la, lo, la + CELL_DEG, lo + CELL_DEG));
+    const feats = json.elements.map(elementToFeature).filter(Boolean);
     cellCache.set(key, feats);
     return feats;
   })().finally(() => inflight.delete(key));

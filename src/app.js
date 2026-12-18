@@ -2,16 +2,17 @@ import * as maplibregl from '../vendor/maplibre/maplibre-gl.mjs';
 import mlcontour from '../vendor/maplibre-contour/maplibre-contour.mjs';
 import { topoStyle, DEM_TILES, CONTOUR_THRESHOLDS, PALETTE } from './topo-style.js';
 import { loadCrags, allLoaded } from './osm.js';
+import { loadUSCrags, loadDetails, datasetInfo } from './crags.js';
 import { ensureWeather, ensureObserved, getCached, gridKey } from './weather.js';
 import { scoreHour, dailySummary, nowIndex, normalizeRock, normalizeAspect } from './score.js';
 
 const MIN_LOAD_ZOOM = 8;
 const MAX_SCORED = 300;
 const PRESETS = {
-  'Mineral Wells, TX': { center: [-98.04, 32.82], zoom: 12 },
+  'All of the US': { center: [-98.5, 39], zoom: 3.6 },
+  'Mineral Wells, TX': { center: [-98.03, 32.82], zoom: 14 },
   'Joshua Tree, CA': { center: [-116.165, 34.01], zoom: 12 },
   'San Diego, CA': { center: [-117.05, 32.84], zoom: 10 },
-  'Fontainebleau, FR': { center: [2.65, 48.4], zoom: 11 },
 };
 const ROCKS = ['unknown', 'sandstone', 'granite', 'limestone', 'conglomerate', 'gneiss', 'basalt', 'quartzite'];
 const ASPECTS = [['', 'unknown'], ['S', 'south (sunny)'], ['E', 'east / west'], ['N', 'north (shaded)']];
@@ -39,8 +40,8 @@ const map = new maplibregl.Map({
       buffer: 1,
     }),
   }),
-  center: PRESETS['Mineral Wells, TX'].center,
-  zoom: PRESETS['Mineral Wells, TX'].zoom,
+  center: PRESETS['All of the US'].center,
+  zoom: PRESETS['All of the US'].zoom,
   hash: true,
   attributionControl: { compact: true },
 });
@@ -73,6 +74,12 @@ const clusterColor = [
 ];
 
 map.on('load', async () => {
+  // For now Mounted covers the US only: grey out everything else.
+  map.addSource('outside-us', { type: 'geojson', data: new URL('../data/outside-us.geojson', import.meta.url).href });
+  map.addLayer({ id: 'outside-us', type: 'fill', source: 'outside-us',
+    paint: { 'fill-color': '#d6d2c8', 'fill-opacity': 0.88 } });
+  map.addLayer({ id: 'us-edge', type: 'line', source: 'outside-us',
+    paint: { 'line-color': PALETTE.contourIndex, 'line-width': 1, 'line-opacity': 0.6 } });
   map.addSource('crags', {
     type: 'geojson',
     data: { type: 'FeatureCollection', features: [] },
@@ -93,7 +100,9 @@ map.on('load', async () => {
   });
   map.addLayer({
     id: 'crag', type: 'circle', source: 'crags', filter: ['!', ['has', 'point_count']],
-    paint: { 'circle-color': scoreColor, 'circle-radius': ['case', ['==', ['get', 'kind'], 'area'], 10, 7],
+    paint: { 'circle-color': scoreColor,
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 8, ['case', ['==', ['get', 'kind'], 'area'], 6, 4.5],
+        13, ['case', ['==', ['get', 'kind'], 'area'], 10, 7]],
       'circle-stroke-width': 1.5, 'circle-stroke-color': PALETTE.ink },
   });
   map.addLayer({
@@ -125,21 +134,33 @@ map.on('load', async () => {
 });
 
 // ---------- data refresh ----------
+// The whole US dataset loads once; weather is fetched for what's on screen.
+let usFeatures = null; // null = not loaded/unavailable (fall back to live Overpass)
+let datasetTried = false;
+
 let refreshToken = 0;
 async function refresh() {
   const token = ++refreshToken;
-  render();
+  if (!datasetTried) {
+    datasetTried = true;
+    setStatus('Loading US crags…');
+    usFeatures = await loadUSCrags();
+    render();
+  }
   if (map.getZoom() < MIN_LOAD_ZOOM) {
-    setStatus('Zoom in to load crags, or click anywhere for conditions at that spot.');
+    const n = allFeatures().length;
+    setStatus(n ? `${n.toLocaleString()} US crags. Zoom in to see conditions.` : 'Zoom in to load crags.');
     return;
   }
-  setStatus('Loading crags from OpenStreetMap…');
-  try {
-    await loadCrags(map.getBounds(), () => token === refreshToken && render());
-  } catch (err) {
-    if (err.message === 'zoom-in') return setStatus('Zoom in a bit more to load crags.');
-    console.error(err);
-    return setStatus('Could not reach OpenStreetMap (Overpass). Try again in a minute.');
+  if (!usFeatures) {
+    setStatus('Loading crags from OpenStreetMap…');
+    try {
+      await loadCrags(map.getBounds(), () => token === refreshToken && render());
+    } catch (err) {
+      if (err.message === 'zoom-in') return setStatus('Zoom in a bit more to load crags.');
+      console.error(err);
+      return setStatus('Could not reach OpenStreetMap (Overpass). Try again in a minute.');
+    }
   }
   if (token !== refreshToken) return;
   setStatus('Fetching weather…');
@@ -151,11 +172,13 @@ async function refresh() {
   }
   if (token !== refreshToken) return;
   render();
-  setStatus(allFeatures().length ? null : 'No outdoor crags mapped here yet. Click the map for spot conditions.');
+  const visible = visibleFeatures().length;
+  setStatus(visible > MAX_SCORED ? `Showing conditions for ${MAX_SCORED} of ${visible} crags here. Zoom in for the rest.`
+    : visible ? null : 'No crags mapped here yet. Click the map for spot conditions.');
 }
 
 function allFeatures() {
-  return allLoaded();
+  return usFeatures ?? allLoaded();
 }
 
 // Many crags have no climbing:rock or orientation tag yet. Users can set them
@@ -174,15 +197,13 @@ function saveOverrides() {
   try { localStorage.setItem(SITE_KEY, JSON.stringify(siteOverrides)); } catch { /* private mode */ }
 }
 
-const aspectTag = (t) => t['climbing:orientation'] ?? t.direction ?? t.orientation;
 
 /** Everything the scorer needs to know about a crag: rock, wall direction, latitude. */
 function siteFor(f) {
-  const tags = JSON.parse(f.properties.tags);
   const o = siteOverrides[f.id] ?? {};
   return {
-    rock: normalizeRock(tags['climbing:rock'] ?? o.rock),
-    aspect: normalizeAspect(aspectTag(tags) ?? o.aspect),
+    rock: normalizeRock(f.properties.rock ?? o.rock),
+    aspect: normalizeAspect(f.properties.aspect ?? o.aspect),
     lat: f.geometry.coordinates[1],
   };
 }
@@ -199,14 +220,27 @@ function scoreFeature(f) {
   return scoreHour(w.hourly, i, siteFor(f));
 }
 
+// Only push data to the map when a score actually changed (30k+ points).
+let lastFeatures = null;
+const lastScores = new Map();
 function render() {
   const src = map.getSource('crags');
   if (!src) return;
-  const features = allFeatures().map((f) => {
+  const features = allFeatures();
+  let changed = features !== lastFeatures;
+  for (const f of features) {
     const s = scoreFeature(f);
-    return { ...f, properties: { ...f.properties, fid: f.id, score: s ? s.score : -1 } };
-  });
-  src.setData({ type: 'FeatureCollection', features });
+    const score = s ? s.score : -1;
+    if (lastScores.get(f.id) !== score) {
+      lastScores.set(f.id, score);
+      f.properties.score = score;
+      changed = true;
+    }
+  }
+  if (changed) {
+    lastFeatures = features;
+    src.setData({ type: 'FeatureCollection', features });
+  }
   if (selected) renderPanel();
 }
 
@@ -214,8 +248,12 @@ function render() {
 function openCrag(rendered) {
   const f = allFeatures().find((x) => x.id === rendered.properties.fid);
   if (!f) return;
-  selected = { feature: f };
+  selected = { feature: f, details: null };
   showPanel();
+  const mine = selected;
+  // Prebuilt crags keep tags and OpenBeta stats in a per-area detail file.
+  const fromTags = f.properties.tags ? Promise.resolve({ tags: JSON.parse(f.properties.tags) }) : loadDetails(f);
+  fromTags.then((d) => { if (selected === mine) { mine.details = d; renderPanel(); } });
 }
 
 function openPoint(point, rock) {
@@ -247,26 +285,29 @@ function renderPanel() {
   const body = $('#panel-body');
   const f = selected.feature;
   const coords = f ? f.geometry.coordinates : selected.point;
-  const tags = f ? JSON.parse(f.properties.tags) : {};
+  const details = selected.details ?? {};
+  const tags = details.tags ?? {};
   const site = f ? siteFor(f) : {
     rock: normalizeRock(selected.rock === 'unknown' ? null : selected.rock),
     aspect: normalizeAspect(selected.aspect), lat: coords[1],
   };
-  const title = f ? esc(tags.name ?? 'Unnamed crag') : `Conditions at ${coords[1].toFixed(3)}, ${coords[0].toFixed(3)}`;
+  const title = f ? esc(f.properties.name ?? 'Unnamed crag') : `Conditions at ${coords[1].toFixed(3)}, ${coords[0].toFixed(3)}`;
 
   let html = `<h2>${title}</h2>`;
   if (f) {
-    html += cragFacts(tags, f);
+    html += cragFacts(f, details);
     const o = siteOverrides[f.id] ?? {};
-    const missingRock = !tags['climbing:rock'];
-    const missingAspect = !aspectTag(tags);
+    const missingRock = !f.properties.rock;
+    const missingAspect = !f.properties.aspect;
     if (missingRock || missingAspect) {
       html += '<div class="pickers">';
       if (missingRock) html += rockPicker(o.rock ?? 'unknown');
       if (missingAspect) html += aspectPicker(o.aspect ?? '');
       html += `</div><p class="muted small">${missingRock && missingAspect ? 'Rock type and wall direction aren\'t' : missingRock ? 'Rock type isn\'t' : 'Wall direction isn\'t'}
-        in OpenStreetMap for this crag. Your choice is saved in this browser only.
-        <a href="https://openclimbing.org/${f.id}" target="_blank" rel="noopener">Add it on OpenClimbing</a> so everyone gets accurate drying times.</p>`;
+        known for this crag. Your choice is saved in this browser only.
+        ${isOsm(f) ? `<a href="https://openclimbing.org/${f.id}" target="_blank" rel="noopener">Add it on OpenClimbing</a>`
+          : '<a href="https://openclimbing.org/" target="_blank" rel="noopener">Map this crag on OpenClimbing</a>'}
+        so everyone gets accurate drying times.</p>`;
     }
   } else {
     html += `<div class="pickers">${rockPicker(selected.rock)}${aspectPicker(selected.aspect)}</div>`;
@@ -348,32 +389,49 @@ function fmtTime(unixSec, offset) {
   return `${day} ${h} ${ampm}`;
 }
 
-function cragFacts(tags, f) {
+const isOsm = (f) => /^(node|way|relation)\//.test(f.id);
+
+function cragFacts(f, details) {
+  const tags = details.tags ?? {};
+  const ob = details.ob;
   let html = '';
-  const rock = tags['climbing:rock'];
-  const styles = ['sport', 'trad', 'boulder', 'toprope', 'multipitch', 'ice', 'mixed', 'deepwater']
-    .filter((s) => tags[`climbing:${s}`] && tags[`climbing:${s}`] !== 'no');
+  if (ob?.path) html += `<p class="muted small crumbs">${esc(ob.path)}</p>`;
   const facts = [];
-  if (rock) facts.push(`Rock: ${esc(rock)}`);
-  if (aspectTag(tags)) facts.push(`Faces: ${esc(aspectTag(tags))}`);
-  if (styles.length) facts.push(`Styles: ${styles.join(', ')}`);
-  if (tags['climbing:routes']) facts.push(`${esc(tags['climbing:routes'])} routes`);
+  if (f.properties.rock) {
+    const from = details.rockSrc === 'regional list' ? ' <span class="muted">(regional list)</span>' : '';
+    facts.push(`Rock: ${esc(f.properties.rock)}${from}`);
+  }
+  if (f.properties.aspect) facts.push(`Faces: ${esc(f.properties.aspect)}`);
+  const osmStyles = ['sport', 'trad', 'boulder', 'toprope', 'multipitch', 'ice', 'mixed', 'deepwater']
+    .filter((s) => tags[`climbing:${s}`] && tags[`climbing:${s}`] !== 'no');
+  if (ob) {
+    const styles = [['sport', ob.sport], ['trad', ob.trad], ['boulder', ob.boulder], ['top rope', ob.tr]]
+      .filter(([, n]) => n > 0).map(([s, n]) => `${n} ${s}`);
+    facts.push(`${ob.routes} route${ob.routes === 1 ? '' : 's'}${styles.length ? ` (${styles.join(', ')})` : ''}`);
+    if (ob.grades) facts.push(esc(ob.grades));
+  } else {
+    if (osmStyles.length) facts.push(`Styles: ${osmStyles.join(', ')}`);
+    if (tags['climbing:routes']) facts.push(`${esc(tags['climbing:routes'])} routes`);
+  }
   if (facts.length) html += `<p class="facts">${facts.join(' · ')}</p>`;
 
   const img = commonsImage(tags);
   if (img) {
-    html += `<figure><a href="${img.page}" target="_blank" rel="noopener"><img src="${img.src}" alt="Photo of ${esc(tags.name ?? 'crag')}" loading="lazy"></a>
+    html += `<figure><a href="${img.page}" target="_blank" rel="noopener"><img src="${img.src}" alt="Photo of ${esc(f.properties.name ?? 'crag')}" loading="lazy"></a>
       <figcaption class="muted small">Photo: Wikimedia Commons (see file page for author and license)</figcaption></figure>`;
   }
 
   const links = [];
-  links.push(`<a href="https://openclimbing.org/${f.id}" target="_blank" rel="noopener">Topos &amp; routes on OpenClimbing</a>`);
-  links.push(`<a href="https://www.openstreetmap.org/${f.id}" target="_blank" rel="noopener">View on OSM</a>`);
+  if (isOsm(f)) {
+    links.push(`<a href="https://openclimbing.org/${f.id}" target="_blank" rel="noopener">Topos on OpenClimbing</a>`);
+    links.push(`<a href="https://www.openstreetmap.org/${f.id}" target="_blank" rel="noopener">OSM</a>`);
+  }
+  if (ob?.climb) links.push(`<a href="https://openbeta.io/climb/${encodeURIComponent(ob.climb)}" target="_blank" rel="noopener">Routes on OpenBeta</a>`);
   if (tags.website) links.push(`<a href="${safeUrl(tags.website)}" target="_blank" rel="noopener">Website</a>`);
   for (const [k, v] of Object.entries(tags)) {
     if (k.startsWith('climbing:url:')) links.push(`<a href="${safeUrl(v)}" target="_blank" rel="noopener">${esc(k.slice(13))}</a>`);
   }
-  html += `<p class="links">${links.join(' · ')}</p>`;
+  if (links.length) html += `<p class="links">${links.join(' · ')}</p>`;
   return html;
 }
 

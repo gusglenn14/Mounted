@@ -1,4 +1,4 @@
-name: Build crag dataset
+name: Build US crag dataset
 
 on:
   schedule:
@@ -21,15 +21,23 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: node scripts/build-crags.mjs
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Fetch OpenStreetMap crags (US)
+        run: node scripts/build-crags.mjs
+      - name: Merge with OpenBeta
+        run: |
+          pip install duckdb
+          python scripts/build_us_crags.py
       - name: Commit if changed
         run: |
-          git add data/crags
+          git add data/us-crags.json data/details data/osm-us.json
           if git diff --cached --quiet; then
             echo "No changes"
           else
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git commit -m "Update crag dataset from OpenStreetMap"
+            git commit -m "Update US crag dataset (OpenStreetMap + OpenBeta)"
             git push
           fi
