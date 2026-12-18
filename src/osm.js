@@ -56,14 +56,38 @@ export function cellsForBounds(s, w, n, e) {
   return cells;
 }
 
+// Prebuilt dataset (rebuilt daily by .github/workflows/crags.yml). When it's
+// available we never touch Overpass; if it's missing we fall back to live queries.
+const PREBUILT = new URL('../data/crags/', import.meta.url);
+let prebuiltIndex; // undefined = not tried, null = unavailable, else Set of cell keys
+async function loadIndex() {
+  if (prebuiltIndex !== undefined) return prebuiltIndex;
+  try {
+    const res = await fetch(new URL('index.json', PREBUILT));
+    const json = await res.json();
+    prebuiltIndex = new Set(json.cells);
+    prebuiltBuilt = json.built;
+  } catch {
+    prebuiltIndex = null;
+  }
+  return prebuiltIndex;
+}
+export let prebuiltBuilt = null;
+
 async function fetchCell([la, lo]) {
   const key = `${la},${lo}`;
   if (cellCache.has(key)) return cellCache.get(key);
   if (inflight.has(key)) return inflight.get(key);
   const p = (async () => {
-    const q = buildQuery(la, lo, la + CELL_DEG, lo + CELL_DEG);
-    const json = await overpass(q);
-    const feats = json.elements.map(elementToFeature).filter(Boolean);
+    const index = await loadIndex();
+    let feats;
+    if (index) {
+      const file = `${la}_${lo}`;
+      feats = index.has(file) ? await (await fetch(new URL(`${file}.json`, PREBUILT))).json() : [];
+    } else {
+      const json = await overpass(buildQuery(la, lo, la + CELL_DEG, lo + CELL_DEG));
+      feats = json.elements.map(elementToFeature).filter(Boolean);
+    }
     cellCache.set(key, feats);
     return feats;
   })().finally(() => inflight.delete(key));

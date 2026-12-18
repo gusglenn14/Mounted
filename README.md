@@ -36,8 +36,9 @@ No server, no accounts, no tracking. It's a static site.
   `climbing:orientation` tag, so drying
   time falls back to a generic value and sandstone warnings are off. Fix this by adding the tag
   on [OpenClimbing](https://openclimbing.org) or any OSM editor; everyone benefits.
-- Public Overpass servers are sometimes overloaded. Mounted gives each server 15 s and then tries a fallback; a prebuilt
-  nightly dataset is on the roadmap.
+- Crag data comes from a prebuilt dataset rebuilt daily from OpenStreetMap by a GitHub Action
+  (`scripts/build-crags.mjs`), because public Overpass servers are often overloaded. If the
+  dataset is missing, the site falls back to live Overpass queries.
 
 ## Run locally
 
@@ -60,7 +61,9 @@ No build step. MapLibre GL JS is vendored in `vendor/maplibre/`.
 - Crag data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, ODbL
 - Weather: [Open-Meteo](https://open-meteo.com/) (CC BY 4.0; NOAA models in North America)
 - Observed rain (US): [National Weather Service API](https://www.weather.gov/documentation/services-web-api)
-- Base map: [OpenFreeMap](https://openfreemap.org/), © OpenMapTiles, OSM contributors
+- Base map: custom topographic style on [OpenFreeMap](https://openfreemap.org/) vector tiles, © OpenMapTiles, OSM contributors
+- Elevation: [AWS Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) (Mapzen/Tilezen); contours drawn in
+  the browser with [maplibre-contour](https://github.com/onthegomap/maplibre-contour) (BSD-3-Clause)
 - Map library: [MapLibre GL JS](https://maplibre.org/) (BSD-3-Clause)
 - Photos: Wikimedia Commons, credited on each file page
 
