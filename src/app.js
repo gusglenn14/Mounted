@@ -7,6 +7,7 @@ import { ensureWeather, ensureObserved, getCached, gridKey, cachedKeys } from '.
 import { scoreHour, dailySummary, nowIndex, normalizeRock, normalizeAspect } from './score.js';
 
 const MIN_LOAD_ZOOM = 8;
+const OUTSIDE_GREY = '#dddbd6';
 const MIN_MARKER_ZOOM = 6.5; // markers are hidden at whole-country zoom
 const MAX_SCORED = 300;
 const PRESETS = {
@@ -75,14 +76,20 @@ const clusterColor = [
 ];
 
 map.on('load', async () => {
-  // For now Mounted covers the US only: the rest of the world is plain grey
-  // (under the labels, so place names stay readable), the US keeps the paper look.
   map.addSource('outside-us', { type: 'geojson', data: new URL('../data/outside-us.geojson', import.meta.url).href });
+  // Outside the US: grey land under the hillshade, so terrain, water and city
+  // labels still show; a light grey wash over contours and roads; water redrawn
+  // on top so it stays blue.
   map.addLayer({ id: 'outside-us', type: 'fill', source: 'outside-us',
-    paint: { 'fill-color': '#e3e1dc', 'fill-opacity': 0.94 } }, 'contour-label');
+    paint: { 'fill-color': OUTSIDE_GREY } }, 'hillshade');
+  map.addLayer({ id: 'outside-us-wash', type: 'fill', source: 'outside-us',
+    paint: { 'fill-color': OUTSIDE_GREY, 'fill-opacity': 0.6 } }, 'boundary');
+  for (const id of ['water', 'waterway']) {
+    const l = map.getStyle().layers.find((x) => x.id === id);
+    map.addLayer({ ...l, id: `${id}-top` }, 'boundary');
+  }
   map.addLayer({ id: 'us-edge', type: 'line', source: 'outside-us',
-    paint: { 'line-color': '#b9b2a4', 'line-width': 1 } }, 'contour-label');
-  map.addImage('triangle', triangleIcon(), { sdf: true });
+    paint: { 'line-color': '#a9a294', 'line-width': 1 } }, 'contour-label');
   map.addSource('crags', {
     type: 'geojson',
     data: { type: 'FeatureCollection', features: [] },
@@ -91,16 +98,17 @@ map.on('load', async () => {
     clusterRadius: 40,
     clusterProperties: { maxScore: ['max', ['coalesce', ['get', 'score'], -1]] },
   });
-  // Groups of crags are triangles (like the map's peak symbol); single crags are circles.
   map.addLayer({
-    id: 'clusters', type: 'symbol', source: 'crags', filter: ['has', 'point_count'], minzoom: MIN_MARKER_ZOOM,
-    layout: {
-      'icon-image': 'triangle', 'icon-allow-overlap': true, 'text-allow-overlap': true,
-      'icon-size': ['step', ['get', 'point_count'], 0.42, 10, 0.52, 50, 0.64],
-      'text-field': ['get', 'point_count_abbreviated'], 'text-size': 11, 'text-font': ['Noto Sans Bold'],
-      'text-offset': [0, 0.35],
-    },
-    paint: { 'icon-color': clusterColor, 'icon-halo-color': PALETTE.ink, 'icon-halo-width': 1.2, 'text-color': PALETTE.ink },
+    id: 'clusters', type: 'circle', source: 'crags', filter: ['has', 'point_count'], minzoom: MIN_MARKER_ZOOM,
+    paint: { 'circle-color': clusterColor,
+      'circle-radius': ['step', ['get', 'point_count'], 9, 10, 12, 50, 15],
+      'circle-stroke-width': 1.5, 'circle-stroke-color': PALETTE.ink },
+  });
+  map.addLayer({
+    id: 'cluster-count', type: 'symbol', source: 'crags', filter: ['has', 'point_count'], minzoom: MIN_MARKER_ZOOM,
+    layout: { 'text-field': ['get', 'point_count_abbreviated'], 'text-size': 11, 'text-font': ['Noto Sans Bold'],
+      'text-allow-overlap': true },
+    paint: { 'text-color': PALETTE.ink },
   });
   map.addLayer({
     id: 'crag', type: 'circle', source: 'crags', filter: ['!', ['has', 'point_count']], minzoom: MIN_MARKER_ZOOM,
@@ -530,24 +538,6 @@ function safeUrl(u) {
     const url = new URL(u);
     return url.protocol === 'https:' || url.protocol === 'http:' ? esc(url.href) : '#';
   } catch { return '#'; }
-}
-
-// Upward-pointing triangle drawn on a canvas, used as an SDF icon so its fill
-// can follow the score color.
-function triangleIcon() {
-  const size = 64, pad = 6;
-  const c = document.createElement('canvas');
-  c.width = c.height = size;
-  const ctx = c.getContext('2d');
-  ctx.fillStyle = '#000';
-  ctx.beginPath();
-  ctx.moveTo(size / 2, pad);
-  ctx.lineTo(size - pad, size - pad - 4);
-  ctx.lineTo(pad, size - pad - 4);
-  ctx.closePath();
-  ctx.fill();
-  const img = ctx.getImageData(0, 0, size, size);
-  return { width: size, height: size, data: new Uint8Array(img.data.buffer) };
 }
 
 function debounce(fn, ms) {
