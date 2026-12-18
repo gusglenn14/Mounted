@@ -1,7 +1,7 @@
 import * as maplibregl from '../vendor/maplibre/maplibre-gl.mjs';
 import { loadCrags, allLoaded } from './osm.js';
-import { ensureWeather, getCached, gridKey } from './weather.js';
-import { scoreHour, dailySummary, nowIndex, normalizeRock } from './score.js';
+import { ensureWeather, ensureObserved, getCached, gridKey } from './weather.js';
+import { scoreHour, dailySummary, nowIndex, normalizeRock, normalizeAspect } from './score.js';
 
 const MIN_LOAD_ZOOM = 8;
 const MAX_SCORED = 300;
@@ -12,6 +12,7 @@ const PRESETS = {
   'Fontainebleau, FR': { center: [2.65, 48.4], zoom: 11 },
 };
 const ROCKS = ['unknown', 'sandstone', 'granite', 'limestone', 'conglomerate', 'gneiss', 'basalt', 'quartzite'];
+const ASPECTS = [['', 'unknown'], ['S', 'south (sunny)'], ['E', 'east / west'], ['N', 'north (shaded)']];
 
 const $ = (sel) => document.querySelector(sel);
 const statusEl = $('#status');
@@ -140,13 +141,33 @@ function allFeatures() {
   return allLoaded();
 }
 
-// Many crags have no climbing:rock tag yet. Users can set it locally (and are
-// nudged to add it to OSM so everyone benefits).
-const ROCK_KEY = 'mounted.rockOverrides';
-const rockOverrides = JSON.parse(localStorage.getItem(ROCK_KEY) ?? '{}');
-function rockFor(f) {
+// Many crags have no climbing:rock or orientation tag yet. Users can set them
+// locally (and are nudged to add them to OSM so everyone benefits).
+const SITE_KEY = 'mounted.siteOverrides';
+const siteOverrides = loadOverrides();
+function loadOverrides() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SITE_KEY) ?? 'null')
+      ?? JSON.parse(localStorage.getItem('mounted.rockOverrides') ?? '{}'); // v0.1 format: id -> rock
+    for (const k of Object.keys(raw)) if (typeof raw[k] === 'string') raw[k] = { rock: raw[k] };
+    return raw;
+  } catch { return {}; }
+}
+function saveOverrides() {
+  try { localStorage.setItem(SITE_KEY, JSON.stringify(siteOverrides)); } catch { /* private mode */ }
+}
+
+const aspectTag = (t) => t['climbing:orientation'] ?? t.direction ?? t.orientation;
+
+/** Everything the scorer needs to know about a crag: rock, wall direction, latitude. */
+function siteFor(f) {
   const tags = JSON.parse(f.properties.tags);
-  return normalizeRock(tags['climbing:rock'] ?? rockOverrides[f.id]);
+  const o = siteOverrides[f.id] ?? {};
+  return {
+    rock: normalizeRock(tags['climbing:rock'] ?? o.rock),
+    aspect: normalizeAspect(aspectTag(tags) ?? o.aspect),
+    lat: f.geometry.coordinates[1],
+  };
 }
 
 function visibleFeatures() {
@@ -157,9 +178,8 @@ function visibleFeatures() {
 function scoreFeature(f) {
   const w = getCached(gridKey(...f.geometry.coordinates));
   if (!w) return null;
-  const rock = rockFor(f);
   const i = nowIndex(w.hourly.time, Date.now() / 1000);
-  return scoreHour(w.hourly, i, rock);
+  return scoreHour(w.hourly, i, siteFor(f));
 }
 
 function render() {
@@ -181,24 +201,23 @@ function openCrag(rendered) {
   showPanel();
 }
 
-async function openPoint(point, rock) {
-  selected = { point, rock };
+function openPoint(point, rock) {
+  selected = { point, rock, aspect: '' };
   showPanel();
-  try {
-    await ensureWeather([gridKey(...point)]);
-    renderPanel();
-  } catch {
-    $('#panel-body').innerHTML = '<p class="muted">Could not reach Open-Meteo for weather.</p>';
-  }
 }
 
+// Load model weather, then (US only) gauge rain from the nearest NWS station.
 function showPanel() {
   panel.hidden = false;
   renderPanel();
-  const f = selected.feature;
-  if (f && !getCached(gridKey(...f.geometry.coordinates))) {
-    ensureWeather([gridKey(...f.geometry.coordinates)]).then(renderPanel).catch(() => {});
-  }
+  const key = gridKey(...(selected.feature ? selected.feature.geometry.coordinates : selected.point));
+  const mine = selected;
+  ensureWeather([key])
+    .then(() => { if (selected === mine) renderPanel(); return ensureObserved(key); })
+    .then(() => { render(); })
+    .catch(() => {
+      if (selected === mine) $('#panel-body').innerHTML = '<p class="muted">Could not reach Open-Meteo for weather.</p>';
+    });
 }
 
 function closePanel() {
@@ -209,24 +228,32 @@ function closePanel() {
 function renderPanel() {
   if (!selected) return;
   const body = $('#panel-body');
-  const coords = selected.feature ? selected.feature.geometry.coordinates : selected.point;
-  const tags = selected.feature ? JSON.parse(selected.feature.properties.tags) : {};
-  const rock = selected.feature ? rockFor(selected.feature)
-    : normalizeRock(selected.rock === 'unknown' ? null : selected.rock);
-  const title = selected.feature
-    ? esc(tags.name ?? 'Unnamed crag')
-    : `Conditions at ${coords[1].toFixed(3)}, ${coords[0].toFixed(3)}`;
+  const f = selected.feature;
+  const coords = f ? f.geometry.coordinates : selected.point;
+  const tags = f ? JSON.parse(f.properties.tags) : {};
+  const site = f ? siteFor(f) : {
+    rock: normalizeRock(selected.rock === 'unknown' ? null : selected.rock),
+    aspect: normalizeAspect(selected.aspect), lat: coords[1],
+  };
+  const title = f ? esc(tags.name ?? 'Unnamed crag') : `Conditions at ${coords[1].toFixed(3)}, ${coords[0].toFixed(3)}`;
 
   let html = `<h2>${title}</h2>`;
-  if (selected.feature) {
-    html += cragFacts(tags, selected.feature);
-    if (!tags['climbing:rock']) {
-      html += rockPicker(rockOverrides[selected.feature.id] ?? 'unknown') +
-        `<p class="muted small">Rock type isn't in OpenStreetMap for this crag. Your choice is saved in this browser only.
-        <a href="https://openclimbing.org/${selected.feature.id}" target="_blank" rel="noopener">Add it on OpenClimbing</a>
-        so everyone gets accurate drying times.</p>`;
+  if (f) {
+    html += cragFacts(tags, f);
+    const o = siteOverrides[f.id] ?? {};
+    const missingRock = !tags['climbing:rock'];
+    const missingAspect = !aspectTag(tags);
+    if (missingRock || missingAspect) {
+      html += '<div class="pickers">';
+      if (missingRock) html += rockPicker(o.rock ?? 'unknown');
+      if (missingAspect) html += aspectPicker(o.aspect ?? '');
+      html += `</div><p class="muted small">${missingRock && missingAspect ? 'Rock type and wall direction aren\'t' : missingRock ? 'Rock type isn\'t' : 'Wall direction isn\'t'}
+        in OpenStreetMap for this crag. Your choice is saved in this browser only.
+        <a href="https://openclimbing.org/${f.id}" target="_blank" rel="noopener">Add it on OpenClimbing</a> so everyone gets accurate drying times.</p>`;
     }
-  } else html += rockPicker(selected.rock);
+  } else {
+    html += `<div class="pickers">${rockPicker(selected.rock)}${aspectPicker(selected.aspect)}</div>`;
+  }
 
   const w = getCached(gridKey(...coords));
   if (!w) {
@@ -235,22 +262,24 @@ function renderPanel() {
     return;
   }
   const i = nowIndex(w.hourly.time, Date.now() / 1000);
-  const now = scoreHour(w.hourly, i, rock);
+  const now = scoreHour(w.hourly, i, site);
   html += `<div class="score-now" style="--c:${colorFor(now.score)}">
       <div class="score-big">${now.score}</div>
       <div><div class="score-label">${now.label} right now</div>
       <div class="muted">${Math.round(w.hourly.temperature_2m[i])}°C · ${Math.round(w.hourly.relative_humidity_2m[i])}% RH ·
       wind ${Math.round(w.hourly.wind_speed_10m[i])} km/h</div></div></div>`;
   if (now.sandstoneWet) {
-    html += `<div class="warn"><strong>Wet sandstone.</strong> Sandstone loses strength when wet and holds break.
-      Wait until it has fully dried (often 24–48 h after soaking rain), even if the surface looks dry.</div>`;
+    const dry = now.sandstone?.dryAt ? ` Estimated dry around <strong>${fmtTime(now.sandstone.dryAt, w.utc_offset_seconds)}</strong>.` : '';
+    html += `<div class="warn"><strong>Wet sandstone. Don't climb.</strong> Sandstone loses strength when wet and holds break,
+      even when the surface looks dry.${dry} Seepage lines can stay wet longer.</div>`;
   }
-  if (!rock) html += `<p class="muted small">Rock type unknown, so drying time is a generic guess and wet-sandstone warnings are off.</p>`;
+  if (site.rock === 'sandstone') html += sandstoneDetails(now.sandstone, w.utc_offset_seconds);
+  if (!site.rock) html += `<p class="muted small">Rock type unknown, so drying time is a generic guess and sandstone rules are off.</p>`;
   if (now.factors.length) {
-    html += '<ul class="factors">' + now.factors.map((f) =>
-      `<li><span>${esc(f.name)}</span><span class="muted">${esc(f.detail)}</span><span class="pen">−${f.penalty}</span></li>`).join('') + '</ul>';
+    html += '<ul class="factors">' + now.factors.map((x) =>
+      `<li><span>${esc(x.name)}</span><span class="muted">${esc(x.detail)}</span><span class="pen">−${x.penalty}</span></li>`).join('') + '</ul>';
   }
-  const days = dailySummary(w.hourly, w.hourly.time, w.utc_offset_seconds, rock, i);
+  const days = dailySummary(w.hourly, w.hourly.time, w.utc_offset_seconds, site, i);
   html += '<h3>Next 10 days (best daytime hour)</h3><div class="days">' + days.map((d, n) => {
     const name = new Date(d.date + 'T12:00:00Z').toLocaleDateString(undefined, { weekday: 'short', timeZone: 'UTC' });
     // Forecasts past ~5 days are rough; show them faded.
@@ -261,10 +290,45 @@ function renderPanel() {
       ${d.sandstoneWet ? '<div class="small warn-text">wet SS</div>' : ''}</div>`;
   }).join('') + '</div>';
   html += `<p class="muted small">Faded days are long-range forecasts and less reliable.</p>`;
-  html += `<p class="muted small">Score is a heuristic from Open-Meteo hourly weather: recent rain (weighted by rock drying time),
-    temperature, humidity, dew point and wind. It can be wrong; always judge the rock yourself.</p>`;
+  html += sourceNote(w.source);
+  html += `<p class="muted small">Score is a heuristic: recent rain (weighted by rock type), temperature, humidity,
+    dew point and wind. It can be wrong; always judge the rock yourself.</p>`;
   body.innerHTML = html;
   wirePanel();
+}
+
+function sandstoneDetails(ss, offset) {
+  if (!ss) return `<p class="small">No significant rain (≥1 mm) in the last 10 days.</p>`;
+  const ev = ss.event, win = ss.window;
+  const ago = ev.hoursSince < 48 ? `${ev.hoursSince} h ago` : `${Math.round(ev.hoursSince / 24)} days ago`;
+  let html = `<div class="ss"><div><strong>Sandstone drying</strong></div>
+    <div class="small">Last rain: ${ev.total.toFixed(1)} mm over ${ev.durationH} h, ended ${ago}.</div>
+    <div class="small">Window: ${esc(win.label)} → needs ~${win.hours} h.</div>`;
+  if (win.reasons.length) html += `<div class="small muted">Slow drying: ${win.reasons.map(esc).join(', ')}.</div>`;
+  for (const n of win.notes) html += `<div class="small muted">Note: ${esc(n)}.</div>`;
+  if (!ss.wet) html += `<div class="small">Should be dry since ${fmtTime(ss.dryAt, offset)}.</div>`;
+  return html + '</div>';
+}
+
+function sourceNote(src) {
+  const base = 'Forecast: Open-Meteo (NOAA models in the US).';
+  if (src?.kind === 'gauge') {
+    const st = src.station;
+    return `<p class="muted small">${base} Past rain: rain gauge at ${esc(st.name)} (${esc(st.id)}, ${st.km.toFixed(0)} km away)
+      merged with the model, using whichever is wetter. Last ${Math.round(src.hoursCovered / 24)} days: gauge
+      ${src.gaugePast.toFixed(1)} mm, model ${src.modelPast.toFixed(1)} mm.</p>`;
+  }
+  if (src?.checked) return `<p class="muted small">${base} Past rain: model estimate (no NWS rain gauge within 25 km).</p>`;
+  return `<p class="muted small">${base} Past rain: model estimate.</p>`;
+}
+
+function fmtTime(unixSec, offset) {
+  const d = new Date((unixSec + offset) * 1000);
+  const day = d.toLocaleDateString(undefined, { weekday: 'short', timeZone: 'UTC' });
+  let h = d.getUTCHours();
+  const ampm = h >= 12 ? 'PM' : 'AM';
+  h = h % 12 || 12;
+  return `${day} ${h} ${ampm}`;
 }
 
 function cragFacts(tags, f) {
@@ -274,9 +338,9 @@ function cragFacts(tags, f) {
     .filter((s) => tags[`climbing:${s}`] && tags[`climbing:${s}`] !== 'no');
   const facts = [];
   if (rock) facts.push(`Rock: ${esc(rock)}`);
+  if (aspectTag(tags)) facts.push(`Faces: ${esc(aspectTag(tags))}`);
   if (styles.length) facts.push(`Styles: ${styles.join(', ')}`);
   if (tags['climbing:routes']) facts.push(`${esc(tags['climbing:routes'])} routes`);
-  if (tags['climbing:grade:yds_class:max']) facts.push(`up to ${esc(tags['climbing:grade:yds_class:max'])}`);
   if (facts.length) html += `<p class="facts">${facts.join(' · ')}</p>`;
 
   const img = commonsImage(tags);
@@ -301,23 +365,29 @@ function rockPicker(current) {
     `<option ${r === current ? 'selected' : ''}>${r}</option>`).join('')}</select></label>`;
 }
 
-function wirePanel() {
-  const sel = $('#rock-select');
-  if (!sel) return;
-  sel.addEventListener('change', () => {
-    if (selected.feature) {
-      if (sel.value === 'unknown') delete rockOverrides[selected.feature.id];
-      else rockOverrides[selected.feature.id] = sel.value;
-      localStorage.setItem(ROCK_KEY, JSON.stringify(rockOverrides));
-      render();
-    } else {
-      selected.rock = sel.value;
-    }
-    renderPanel();
-  });
+function aspectPicker(current) {
+  return `<label class="rock-pick">Wall faces: <select id="aspect-select">${ASPECTS.map(([v, label]) =>
+    `<option value="${v}" ${v === (current ?? '') ? 'selected' : ''}>${label}</option>`).join('')}</select></label>`;
 }
 
-// ---------- helpers ----------
+function wirePanel() {
+  const update = (field, value) => {
+    if (selected.feature) {
+      const o = siteOverrides[selected.feature.id] ?? {};
+      if (!value || value === 'unknown') delete o[field];
+      else o[field] = value;
+      siteOverrides[selected.feature.id] = o;
+      saveOverrides();
+      render();
+    } else {
+      selected[field] = value;
+    }
+    renderPanel();
+  };
+  $('#rock-select')?.addEventListener('change', (e) => update('rock', e.target.value));
+  $('#aspect-select')?.addEventListener('change', (e) => update('aspect', e.target.value));
+}
+
 function commonsImage(tags) {
   const raw = tags.wikimedia_commons ?? tags['wikimedia_commons:1'] ?? tags['wikimedia_commons:2'];
   if (!raw || !/^File:/i.test(raw)) return null;

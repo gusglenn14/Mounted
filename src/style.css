@@ -41,3 +41,5 @@ header .about { color: #cfe8d6; font-size: 13px; }
   header .tag, header .about { display: none; }
   #panel { top: auto; height: 60vh; left: 0; right: 0; bottom: 0; width: 100%; max-width: none; border-radius: 12px 12px 0 0; }
 }
+.pickers { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.ss { background: #f3efe8; border-radius: 6px; padding: 8px 10px; margin: 8px 0; line-height: 1.5; }

@@ -10,8 +10,17 @@ climbability score and wet-sandstone warnings.
   best-daytime-hour score for each of the next 10 days (days 6–10 shown faded as low confidence).
 - Scores account for recent rain *weighted by how fast that rock type dries*, temperature,
   humidity, dew point (sweaty rock) and wind. Every penalty is shown, so you can see why.
-- **Wet sandstone warning**: sandstone loses strength when wet and holds break. If a crag is
-  tagged `climbing:rock=sandstone` and has had meaningful rain recently, Mounted says so.
+- **Sandstone drying windows**: sandstone loses strength when wet and holds break. For sandstone
+  crags Mounted finds the last rain event (≥1 mm) and applies these windows:
+  - **24–36 h**: brief rain on warm, dry, windy, *south-facing* rock
+  - **48–72 h**: standard baseline after moderate rain
+  - **several days to a week+**: cool, humid, shaded/north-facing or winter conditions,
+    prolonged rain, or freezing temps
+  When the wall direction isn't known (most crags), it uses the **longer** end of the window.
+  The panel shows which window applied, why, and when the rock should be dry.
+- **Observed rain (US)**: Open-Meteo's past hours are archived model forecasts, not measurements.
+  In the US, Mounted also pulls the last ~4–7 days of rain-gauge reports from the nearest
+  National Weather Service station (within 25 km) and uses whichever of gauge or model is wetter.
 - Click anywhere that isn't a crag to get conditions for that exact spot, with a rock-type picker.
 - Crag panel shows Wikimedia Commons photos when tagged and links to OpenClimbing for topos.
 
@@ -21,7 +30,10 @@ No server, no accounts, no tracking. It's a static site.
 
 - The score is a **heuristic**, not a validated model. The constants in `src/score.js` are first
   guesses that need tuning against real "it was dry / wet" reports.
-- Data is only as good as OpenStreetMap. Many crags have no `climbing:rock` tag, so drying
+- Gauges are usually at airports, not crags. Rain is patchy, so a gauge 15 km away can miss a
+  storm; that's why Mounted never lets a dry gauge cancel out a wet model.
+- Data is only as good as OpenStreetMap. Many crags have no `climbing:rock` or
+  `climbing:orientation` tag, so drying
   time falls back to a generic value and sandstone warnings are off. Fix this by adding the tag
   on [OpenClimbing](https://openclimbing.org) or any OSM editor; everyone benefits.
 - Public Overpass servers are sometimes overloaded. Mounted gives each server 15 s and then tries a fallback; a prebuilt
@@ -46,7 +58,8 @@ No build step. MapLibre GL JS is vendored in `vendor/maplibre/`.
 ## Data and credits
 
 - Crag data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, ODbL
-- Weather: [Open-Meteo](https://open-meteo.com/) (CC BY 4.0)
+- Weather: [Open-Meteo](https://open-meteo.com/) (CC BY 4.0; NOAA models in North America)
+- Observed rain (US): [National Weather Service API](https://www.weather.gov/documentation/services-web-api)
 - Base map: [OpenFreeMap](https://openfreemap.org/), © OpenMapTiles, OSM contributors
 - Map library: [MapLibre GL JS](https://maplibre.org/) (BSD-3-Clause)
 - Photos: Wikimedia Commons, credited on each file page
