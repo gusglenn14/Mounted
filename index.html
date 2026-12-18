@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mounted · open climbing conditions map</title>
+  <meta name="description" content="Free, open source map of outdoor climbing crags with a live climbability score.">
+  <link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css">
+  <link rel="stylesheet" href="src/style.css">
+</head>
+<body>
+  <header>
+    <h1>Mounted</h1>
+    <span class="tag">Is it climbable today?</span>
+    <select id="preset" aria-label="Jump to area">
+      <option value="">Jump to…</option>
+    </select>
+    <a class="about" href="https://github.com/gusglenn14/mounted" id="repo-link" target="_blank" rel="noopener">About / source</a>
+  </header>
+  <div id="map"></div>
+  <div id="status" role="status" hidden></div>
+  <aside id="panel" hidden>
+    <button id="panel-close" aria-label="Close">×</button>
+    <div id="panel-body"></div>
+  </aside>
+  <div class="legend">
+    <span><i style="background:#27ae60"></i>Great</span>
+    <span><i style="background:#f1c40f"></i>Good</span>
+    <span><i style="background:#e67e22"></i>Fair</span>
+    <span><i style="background:#c0392b"></i>Poor</span>
+    <span><i style="background:#9aa0a6"></i>No data</span>
+  </div>
+  <script type="module" src="src/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,58 @@
+# Mounted
+
+**Is it climbable today?** A free, open source map of outdoor climbing crags with a live
+climbability score and wet-sandstone warnings.
+
+## What it does (v0.1)
+
+- Loads outdoor crags and areas from **OpenStreetMap** for wherever you're looking (Overpass API).
+- Pulls hourly weather from **Open-Meteo** and scores each crag 0–100 for right now, plus a
+  best-daytime-hour score for each of the next 10 days (days 6–10 shown faded as low confidence).
+- Scores account for recent rain *weighted by how fast that rock type dries*, temperature,
+  humidity, dew point (sweaty rock) and wind. Every penalty is shown, so you can see why.
+- **Wet sandstone warning**: sandstone loses strength when wet and holds break. If a crag is
+  tagged `climbing:rock=sandstone` and has had meaningful rain recently, Mounted says so.
+- Click anywhere that isn't a crag to get conditions for that exact spot, with a rock-type picker.
+- Crag panel shows Wikimedia Commons photos when tagged and links to OpenClimbing for topos.
+
+No server, no accounts, no tracking. It's a static site.
+
+## Honest limitations
+
+- The score is a **heuristic**, not a validated model. The constants in `src/score.js` are first
+  guesses that need tuning against real "it was dry / wet" reports.
+- Data is only as good as OpenStreetMap. Many crags have no `climbing:rock` tag, so drying
+  time falls back to a generic value and sandstone warnings are off. Fix this by adding the tag
+  on [OpenClimbing](https://openclimbing.org) or any OSM editor; everyone benefits.
+- Public Overpass servers are sometimes overloaded. Mounted gives each server 15 s and then tries a fallback; a prebuilt
+  nightly dataset is on the roadmap.
+
+## Run locally
+
+```sh
+npm start          # serves on http://localhost:8000 (needs Python 3)
+npm test           # unit tests for scoring and OSM parsing (Node 20+)
+```
+
+No build step. MapLibre GL JS is vendored in `vendor/maplibre/`.
+
+## Roadmap
+
+1. **Conditions map** (this release)
+2. Guides and photos: OpenBeta route descriptions (CC0), Creative Commons photos, outbound links
+3. Seasonal closures and access layer, starting with one region, editable via pull requests
+4. User condition reports ("dry today") to validate and tune the score
+
+## Data and credits
+
+- Crag data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, ODbL
+- Weather: [Open-Meteo](https://open-meteo.com/) (CC BY 4.0)
+- Base map: [OpenFreeMap](https://openfreemap.org/), © OpenMapTiles, OSM contributors
+- Map library: [MapLibre GL JS](https://maplibre.org/) (BSD-3-Clause)
+- Photos: Wikimedia Commons, credited on each file page
+
+We never copy content from Mountain Project, theCrag, or guidebooks.
+
+## License
+
+Code: MIT. See [LICENSE](LICENSE).
