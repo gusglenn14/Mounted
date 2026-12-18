@@ -3,10 +3,11 @@ import mlcontour from '../vendor/maplibre-contour/maplibre-contour.mjs';
 import { topoStyle, DEM_TILES, CONTOUR_THRESHOLDS, PALETTE } from './topo-style.js';
 import { loadCrags, allLoaded } from './osm.js';
 import { loadUSCrags, loadDetails, datasetInfo } from './crags.js';
-import { ensureWeather, ensureObserved, getCached, gridKey } from './weather.js';
+import { ensureWeather, ensureObserved, getCached, gridKey, cachedKeys } from './weather.js';
 import { scoreHour, dailySummary, nowIndex, normalizeRock, normalizeAspect } from './score.js';
 
 const MIN_LOAD_ZOOM = 8;
+const MIN_MARKER_ZOOM = 6.5; // markers are hidden at whole-country zoom
 const MAX_SCORED = 300;
 const PRESETS = {
   'All of the US': { center: [-98.5, 39], zoom: 3.6 },
@@ -74,12 +75,14 @@ const clusterColor = [
 ];
 
 map.on('load', async () => {
-  // For now Mounted covers the US only: grey out everything else.
+  // For now Mounted covers the US only: the rest of the world is plain grey
+  // (under the labels, so place names stay readable), the US keeps the paper look.
   map.addSource('outside-us', { type: 'geojson', data: new URL('../data/outside-us.geojson', import.meta.url).href });
   map.addLayer({ id: 'outside-us', type: 'fill', source: 'outside-us',
-    paint: { 'fill-color': '#d6d2c8', 'fill-opacity': 0.88 } });
+    paint: { 'fill-color': '#e3e1dc', 'fill-opacity': 0.94 } }, 'contour-label');
   map.addLayer({ id: 'us-edge', type: 'line', source: 'outside-us',
-    paint: { 'line-color': PALETTE.contourIndex, 'line-width': 1, 'line-opacity': 0.6 } });
+    paint: { 'line-color': '#b9b2a4', 'line-width': 1 } }, 'contour-label');
+  map.addImage('triangle', triangleIcon(), { sdf: true });
   map.addSource('crags', {
     type: 'geojson',
     data: { type: 'FeatureCollection', features: [] },
@@ -88,18 +91,19 @@ map.on('load', async () => {
     clusterRadius: 40,
     clusterProperties: { maxScore: ['max', ['coalesce', ['get', 'score'], -1]] },
   });
+  // Groups of crags are triangles (like the map's peak symbol); single crags are circles.
   map.addLayer({
-    id: 'clusters', type: 'circle', source: 'crags', filter: ['has', 'point_count'],
-    paint: { 'circle-color': clusterColor, 'circle-radius': ['step', ['get', 'point_count'], 14, 10, 18, 50, 24],
-      'circle-stroke-width': 1.5, 'circle-stroke-color': PALETTE.ink },
+    id: 'clusters', type: 'symbol', source: 'crags', filter: ['has', 'point_count'], minzoom: MIN_MARKER_ZOOM,
+    layout: {
+      'icon-image': 'triangle', 'icon-allow-overlap': true, 'text-allow-overlap': true,
+      'icon-size': ['step', ['get', 'point_count'], 0.42, 10, 0.52, 50, 0.64],
+      'text-field': ['get', 'point_count_abbreviated'], 'text-size': 11, 'text-font': ['Noto Sans Bold'],
+      'text-offset': [0, 0.35],
+    },
+    paint: { 'icon-color': clusterColor, 'icon-halo-color': PALETTE.ink, 'icon-halo-width': 1.2, 'text-color': PALETTE.ink },
   });
   map.addLayer({
-    id: 'cluster-count', type: 'symbol', source: 'crags', filter: ['has', 'point_count'],
-    layout: { 'text-field': ['get', 'point_count_abbreviated'], 'text-size': 12, 'text-font': ['Noto Sans Bold'] },
-    paint: { 'text-color': PALETTE.ink },
-  });
-  map.addLayer({
-    id: 'crag', type: 'circle', source: 'crags', filter: ['!', ['has', 'point_count']],
+    id: 'crag', type: 'circle', source: 'crags', filter: ['!', ['has', 'point_count']], minzoom: MIN_MARKER_ZOOM,
     paint: { 'circle-color': scoreColor,
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 8, ['case', ['==', ['get', 'kind'], 'area'], 6, 4.5],
         13, ['case', ['==', ['get', 'kind'], 'area'], 10, 7]],
@@ -147,9 +151,13 @@ async function refresh() {
     usFeatures = await loadUSCrags();
     render();
   }
-  if (map.getZoom() < MIN_LOAD_ZOOM) {
+  if (map.getZoom() < MIN_MARKER_ZOOM) {
     const n = allFeatures().length;
-    setStatus(n ? `${n.toLocaleString()} US crags. Zoom in to see conditions.` : 'Zoom in to load crags.');
+    setStatus(n ? `${n.toLocaleString()} US crags. Zoom in to see them.` : 'Zoom in to load crags.');
+    return;
+  }
+  if (map.getZoom() < MIN_LOAD_ZOOM) {
+    setStatus('Zoom in a little more to see conditions.');
     return;
   }
   if (!usFeatures) {
@@ -213,28 +221,61 @@ function visibleFeatures() {
   return allFeatures().filter((f) => b.contains(f.geometry.coordinates));
 }
 
+// Scores are cached per crag and only recomputed when that crag's weather,
+// the current hour, or its rock/aspect changes. With 30k+ crags, rescoring
+// everything on every pan was what made the page stutter and crash.
+const scoreCache = new Map(); // id -> { w, hour, sig, result }
 function scoreFeature(f) {
   const w = getCached(gridKey(...f.geometry.coordinates));
   if (!w) return null;
   const i = nowIndex(w.hourly.time, Date.now() / 1000);
-  return scoreHour(w.hourly, i, siteFor(f));
+  const site = siteFor(f);
+  const sig = `${site.rock}|${site.aspect}`;
+  const hit = scoreCache.get(f.id);
+  if (hit && hit.w === w && hit.hour === i && hit.sig === sig) return hit.result;
+  const result = scoreHour(w.hourly, i, site);
+  scoreCache.set(f.id, { w, hour: i, sig, result });
+  return result;
 }
 
-// Only push data to the map when a score actually changed (30k+ points).
+// Crags grouped by weather cell, rebuilt only when the crag list changes.
+let byCell = null;
+let byCellFor = null;
+function cellIndex(features) {
+  if (byCellFor === features) return byCell;
+  byCell = new Map();
+  for (const f of features) {
+    const k = gridKey(...f.geometry.coordinates);
+    if (!byCell.has(k)) byCell.set(k, []);
+    byCell.get(k).push(f);
+  }
+  byCellFor = features;
+  return byCell;
+}
+
+// Only push data to the map when a score actually changed.
 let lastFeatures = null;
-const lastScores = new Map();
+let renderQueued = false;
 function render() {
+  if (renderQueued) return;
+  renderQueued = true;
+  requestAnimationFrame(() => { renderQueued = false; renderNow(); });
+}
+function renderNow() {
   const src = map.getSource('crags');
   if (!src) return;
   const features = allFeatures();
   let changed = features !== lastFeatures;
-  for (const f of features) {
-    const s = scoreFeature(f);
-    const score = s ? s.score : -1;
-    if (lastScores.get(f.id) !== score) {
-      lastScores.set(f.id, score);
-      f.properties.score = score;
-      changed = true;
+  if (changed) for (const f of features) if (f.properties.score == null) f.properties.score = -1;
+  const index = cellIndex(features);
+  for (const k of cachedKeys()) {
+    for (const f of index.get(k) ?? []) {
+      const s = scoreFeature(f);
+      const score = s ? s.score : -1;
+      if (f.properties.score !== score) {
+        f.properties.score = score;
+        changed = true;
+      }
     }
   }
   if (changed) {
@@ -489,6 +530,24 @@ function safeUrl(u) {
     const url = new URL(u);
     return url.protocol === 'https:' || url.protocol === 'http:' ? esc(url.href) : '#';
   } catch { return '#'; }
+}
+
+// Upward-pointing triangle drawn on a canvas, used as an SDF icon so its fill
+// can follow the score color.
+function triangleIcon() {
+  const size = 64, pad = 6;
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#000';
+  ctx.beginPath();
+  ctx.moveTo(size / 2, pad);
+  ctx.lineTo(size - pad, size - pad - 4);
+  ctx.lineTo(pad, size - pad - 4);
+  ctx.closePath();
+  ctx.fill();
+  const img = ctx.getImageData(0, 0, size, size);
+  return { width: size, height: size, data: new Uint8Array(img.data.buffer) };
 }
 
 function debounce(fn, ms) {

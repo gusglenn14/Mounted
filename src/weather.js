@@ -32,13 +32,29 @@ function getModel(key) {
  * Weather for a grid cell, with gauge rain merged in when we have it.
  * Adds `source` describing where past rain came from.
  */
+// The merged result is memoized per cell: it's read for every crag on every
+// map render, so rebuilding it each time made panning slow and memory-hungry.
+const merged = new Map(); // key -> { model, obs, value }
 export function getCached(key) {
   const model = getModel(key);
   if (!model) return null;
   const o = observedCache.get(key);
-  if (!o?.obs) return { ...model, source: { kind: 'model', checked: !!o } };
-  const { hourly, summary } = mergeObserved(model.hourly, o.obs);
-  return { ...model, hourly, source: { kind: 'gauge', station: o.obs.station, ...summary } };
+  const memo = merged.get(key);
+  if (memo && memo.model === model && memo.obs === o) return memo.value;
+  let value;
+  if (!o?.obs) {
+    value = { ...model, source: { kind: 'model', checked: !!o } };
+  } else {
+    const { hourly, summary } = mergeObserved(model.hourly, o.obs);
+    value = { ...model, hourly, source: { kind: 'gauge', station: o.obs.station, ...summary } };
+  }
+  merged.set(key, { model, obs: o, value });
+  return value;
+}
+
+/** Grid cells that currently have weather (for scoring only what we can). */
+export function cachedKeys() {
+  return [...cache.keys()].filter((k) => getModel(k));
 }
 
 /** Fetch observed rain for a cell (US only). Safe to call repeatedly. */

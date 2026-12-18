@@ -79,7 +79,7 @@ export function topoStyle({ contourTiles, demTiles }) {
         paint: { 'line-color': P.contourIndex, 'line-opacity': 0.9,
           'line-width': ['interpolate', ['linear'], ['zoom'], 9, 0.8, 15, 1.8] } },
 
-      { id: 'park-boundary', type: 'line', source: 'omt', 'source-layer': 'park',
+      { id: 'park-boundary', type: 'line', source: 'omt', 'source-layer': 'park', minzoom: 9,
         paint: { 'line-color': P.park, 'line-opacity': 0.55, 'line-width': 1.4, 'line-dasharray': [6, 3] } },
       { id: 'building', type: 'fill', source: 'omt', 'source-layer': 'building', minzoom: 13,
         paint: { 'fill-color': P.building, 'fill-outline-color': '#bfb4a0' } },
