@@ -152,19 +152,27 @@ export function sandstoneWindow(h, ev, i, site = {}) {
 
   const aspect = site.aspect ?? null;
   const slow = [];
-  if (meanT < 10) slow.push(`cool (avg ${Math.round(meanT)}°C)`);
+  const winter = isWinter(h.time?.[i], site.lat);
+  if (meanT < 10 || (winter && meanT < 15)) slow.push(`${winter ? 'winter, ' : ''}cool (avg ${Math.round(meanT)}°C)`);
   if (meanRH > 75) slow.push(`humid (avg ${Math.round(meanRH)}%)`);
   if (minT <= 0) slow.push('freezing temps (freeze/thaw)');
   if (ev.total >= 25 || ev.durationH >= 12) slow.push(`prolonged rain (${ev.total.toFixed(0)} mm over ${ev.durationH} h)`);
   if (aspect === 'north') slow.push('north-facing / shaded');
-  if (isWinter(h.time?.[i], site.lat) && meanT < 15) slow.push('winter');
 
   const notes = [];
   if (aspect == null) notes.push("wall direction isn't mapped, so using the longer end of the window");
 
+  // A brief, light shower soaks in far less than a real storm: drop one level.
+  let severity = slow.length;
+  const light = ev.total < 2.5 && ev.durationH <= 3;
+  if (light && severity > 0) {
+    severity--;
+    notes.push(`light rain (${ev.total.toFixed(1)} mm), so one level shorter`);
+  }
+
   let key;
-  if (slow.length >= 2) key = 'verySlow';
-  else if (slow.length === 1) key = 'slow';
+  if (severity >= 2) key = 'verySlow';
+  else if (severity === 1) key = 'slow';
   else if (aspect === 'south' && ev.total < 5 && ev.durationH <= 3 && meanT >= 20 && meanRH < 60 && meanWind >= 8) key = 'fast';
   else if (aspect === 'south' || aspect === 'other') key = 'standardKnownAspect';
   else key = 'standard';

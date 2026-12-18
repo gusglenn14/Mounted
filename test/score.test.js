@@ -94,9 +94,19 @@ test('sandstone: winter counts as a slow-drying factor in the northern hemispher
   h.time = h.time.map((t, k) => Date.UTC(2026, 11, 10) / 1000 + k * 3600); // December
   h.precipitation[20] = 5;
   const w = sandstoneWindow(h, lastRainEvent(h.precipitation, 120), 120, { lat: 32.8 });
-  assert.ok(w.reasons.includes('winter'));
+  assert.ok(w.reasons.some((r) => r.startsWith('winter')));
   const south = sandstoneWindow(h, lastRainEvent(h.precipitation, 120), 120, { lat: -33 });
-  assert.ok(!south.reasons.includes('winter'));
+  assert.equal(south.reasons.length, 0);
+});
+
+test('sandstone: a light shower drops one level', () => {
+  const h = hours(200, { T: 5, rh: 50, dew: -5 });
+  h.time = h.time.map((t, k) => Date.UTC(2026, 11, 10) / 1000 + k * 3600); // December
+  h.temperature_2m[110] = -1; // a freezing night after the rain
+  h.precipitation[100] = 1.2;
+  const w = sandstoneWindow(h, lastRainEvent(h.precipitation, 190), 190, { lat: 32.8 });
+  assert.equal(w.reasons.length, 2); // winter/cool + freezing
+  assert.equal(w.key, 'slow'); // not a full week for 1.2 mm
 });
 
 test('sandstone warning clears after the window passes', () => {

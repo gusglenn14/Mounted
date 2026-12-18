@@ -65,11 +65,11 @@ function setStatus(msg) {
 
 // ---------- map layers ----------
 const scoreColor = [
-  'case', ['<', ['coalesce', ['get', 'score'], -1], 0], '#9aa0a6',
+  'case', ['<', ['coalesce', ['get', 'score'], -1], 0], '#b8a68a',
   ['interpolate', ['linear'], ['get', 'score'], 0, '#c0392b', 30, '#e67e22', 55, '#f1c40f', 80, '#27ae60'],
 ];
 const clusterColor = [
-  'case', ['<', ['get', 'maxScore'], 0], '#9aa0a6',
+  'case', ['<', ['get', 'maxScore'], 0], '#b8a68a',
   ['interpolate', ['linear'], ['get', 'maxScore'], 0, '#c0392b', 30, '#e67e22', 55, '#f1c40f', 80, '#27ae60'],
 ];
 

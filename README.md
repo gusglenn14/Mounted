@@ -3,9 +3,13 @@
 **Is it climbable today?** A free, open source map of outdoor climbing crags with a live
 climbability score and wet-sandstone warnings.
 
-## What it does (v0.1)
+## What it does
 
-- Loads outdoor crags and areas from **OpenStreetMap** for wherever you're looking (Overpass API).
+- Shows **every US crag** we can find: OpenStreetMap crags merged with OpenBeta's public-domain
+  route database (de-duplicated by distance and name), rebuilt daily. The map covers the US only
+  for now; everything else is greyed out.
+- Rock type comes from OpenStreetMap when tagged, otherwise from a curated list of major US
+  climbing areas (`data/region-rock.json`, corrections welcome).
 - Pulls hourly weather from **Open-Meteo** and scores each crag 0–100 for right now, plus a
   best-daytime-hour score for each of the next 10 days (days 6–10 shown faded as low confidence).
 - Scores account for recent rain *weighted by how fast that rock type dries*, temperature,
@@ -17,6 +21,7 @@ climbability score and wet-sandstone warnings.
   - **several days to a week+**: cool, humid, shaded/north-facing or winter conditions,
     prolonged rain, or freezing temps
   When the wall direction isn't known (most crags), it uses the **longer** end of the window.
+  A light, brief shower (<2.5 mm) drops one level, so a winter drizzle doesn't mean a week off.
   The panel shows which window applied, why, and when the rock should be dry.
 - **Observed rain (US)**: Open-Meteo's past hours are archived model forecasts, not measurements.
   In the US, Mounted also pulls the last ~4–7 days of rain-gauge reports from the nearest
