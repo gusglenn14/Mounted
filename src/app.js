@@ -1,4 +1,6 @@
 import * as maplibregl from '../vendor/maplibre/maplibre-gl.mjs';
+import mlcontour from '../vendor/maplibre-contour/maplibre-contour.mjs';
+import { topoStyle, DEM_TILES, CONTOUR_THRESHOLDS, PALETTE } from './topo-style.js';
 import { loadCrags, allLoaded } from './osm.js';
 import { ensureWeather, ensureObserved, getCached, gridKey } from './weather.js';
 import { scoreHour, dailySummary, nowIndex, normalizeRock, normalizeAspect } from './score.js';
@@ -19,9 +21,24 @@ const statusEl = $('#status');
 const panel = $('#panel');
 let selected = null; // { feature } or { point:[lon,lat], rock }
 
+// Contour lines are computed in the browser from free terrain tiles.
+const demSource = new mlcontour.DemSource({ url: DEM_TILES, encoding: 'terrarium', maxzoom: 13, worker: true });
+demSource.setupMaplibre(maplibregl);
+
 const map = new maplibregl.Map({
   container: 'map',
-  style: 'https://tiles.openfreemap.org/styles/liberty',
+  style: topoStyle({
+    demTiles: demSource.sharedDemProtocolUrl,
+    contourTiles: demSource.contourProtocolUrl({
+      multiplier: 3.28084, // feet
+      thresholds: CONTOUR_THRESHOLDS,
+      contourLayer: 'contours',
+      elevationKey: 'ele',
+      levelKey: 'level',
+      extent: 4096,
+      buffer: 1,
+    }),
+  }),
   center: PRESETS['Mineral Wells, TX'].center,
   zoom: PRESETS['Mineral Wells, TX'].zoom,
   hash: true,
@@ -67,23 +84,23 @@ map.on('load', async () => {
   map.addLayer({
     id: 'clusters', type: 'circle', source: 'crags', filter: ['has', 'point_count'],
     paint: { 'circle-color': clusterColor, 'circle-radius': ['step', ['get', 'point_count'], 14, 10, 18, 50, 24],
-      'circle-stroke-width': 2, 'circle-stroke-color': '#fff' },
+      'circle-stroke-width': 1.5, 'circle-stroke-color': PALETTE.ink },
   });
   map.addLayer({
     id: 'cluster-count', type: 'symbol', source: 'crags', filter: ['has', 'point_count'],
     layout: { 'text-field': ['get', 'point_count_abbreviated'], 'text-size': 12, 'text-font': ['Noto Sans Bold'] },
-    paint: { 'text-color': '#1b1b1b' },
+    paint: { 'text-color': PALETTE.ink },
   });
   map.addLayer({
     id: 'crag', type: 'circle', source: 'crags', filter: ['!', ['has', 'point_count']],
     paint: { 'circle-color': scoreColor, 'circle-radius': ['case', ['==', ['get', 'kind'], 'area'], 10, 7],
-      'circle-stroke-width': 2, 'circle-stroke-color': '#ffffff' },
+      'circle-stroke-width': 1.5, 'circle-stroke-color': PALETTE.ink },
   });
   map.addLayer({
     id: 'crag-label', type: 'symbol', source: 'crags', filter: ['!', ['has', 'point_count']], minzoom: 11,
-    layout: { 'text-field': ['coalesce', ['get', 'name'], ''], 'text-size': 12, 'text-offset': [0, 1.2],
-      'text-anchor': 'top', 'text-font': ['Noto Sans Regular'] },
-    paint: { 'text-color': '#222', 'text-halo-color': '#fff', 'text-halo-width': 1.5 },
+    layout: { 'text-field': ['coalesce', ['get', 'name'], ''], 'text-size': 12, 'text-offset': [0, 1.1],
+      'text-anchor': 'top', 'text-font': ['Noto Sans Bold'] },
+    paint: { 'text-color': PALETTE.ink, 'text-halo-color': PALETTE.paper, 'text-halo-width': 2 },
   });
 
   map.on('click', 'clusters', async (e) => {
